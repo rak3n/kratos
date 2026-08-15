@@ -25,12 +25,16 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import numpy as np
 
-import backtest
-import config
-import data_fetch
+from core import backtest
+from core import config
+from core import data_fetch
 
 
 def _agg(trades):

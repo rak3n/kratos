@@ -66,5 +66,9 @@ Free tier: 2 vCPU / 16 GB, public Space.
 - **Honesty stays loud on purpose.** The app shows the negative-edge result up front and
   labels itself "not investment advice." Keep that — it's the responsible default for anything
   public, and this strategy has no demonstrated edge.
-- **Secrets/keys:** none needed — Yahoo data is keyless.
+- **Secrets/keys:** none needed for Yahoo data. But if you want the watchlist in Supabase
+  (see README), set `SUPABASE_DB_HOST`, `SUPABASE_DB_PORT`, `SUPABASE_DB_NAME`,
+  `SUPABASE_DB_USER`, `SUPABASE_DB_PASSWORD` (and optionally `SUPABASE_DB_SSLMODE`) in
+  Streamlit Cloud **Secrets** (⚙️ → Settings → Secrets) or HF Space env vars. `.env` works
+  locally and is gitignored.
 - **Cost knobs:** all rates live in [`config.py`](config.py); edit there and redeploy.

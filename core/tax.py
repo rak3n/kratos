@@ -16,7 +16,7 @@ single annual bucket, so treat the LTCG figure as a conservative upper bound.
 
 from __future__ import annotations
 
-import config
+from . import config
 
 
 def classify(holding_days: int, style: str = "delivery") -> str:

@@ -16,22 +16,16 @@ Deploy (free): see DEPLOY.md
 """
 from __future__ import annotations
 
+import os
+import threading
 import time
 
-import numpy as np
 import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-import backtest
-import config
-import costs
-import data_fetch
-import indicators
-import signals
-import tax
-
-REF_CAPITAL = 1_000_000  # capital-independent edge is measured here (matches cli.recommend)
+from core import (backtest, cache_db, compute, config, costs, data_fetch,
+                  indicators, signals, tax, watchlist_db)
 
 st.set_page_config(page_title="kratos · live heatmap", page_icon="📈", layout="wide")
 
@@ -86,13 +80,34 @@ div[data-testid="stDataFrame"] { border-radius: 12px; overflow: hidden; }
 [data-testid="stExpander"] { border-radius: 12px; }
 
 .foot { color: #5b6674; font-size: 0.78rem; margin-top: 2.5rem; }
+
+/* ---- Mobile: stack all columns, shrink hero, keep tabs swipeable ---- */
+@media (max-width: 760px) {
+  .block-container { padding: 0.6rem 0.7rem 2rem; }
+  .hero { padding: 0.9rem 1rem; }
+  .hero-title { font-size: 1.3rem; }
+  .hero-tag { font-size: 0.78rem; }
+  [data-testid="stHorizontalBlock"] { flex-direction: column !important; }
+  [data-testid="stHorizontalBlock"] > div {
+    width: 100% !important;
+    flex: 0 0 auto !important;
+    min-width: 0 !important;
+  }
+  [data-testid="stMetricValue"] { font-size: 1.2rem; }
+  .stTabs [data-baseweb="tab-list"] { overflow-x: auto; flex-wrap: nowrap; }
+  [data-testid="stPlotlyChart"] iframe,
+  [data-testid="stPlotlyChart"] > div { min-width: 0 !important; }
+}
 """
 st.markdown(f"<style>{CSS}</style>", unsafe_allow_html=True)
 
 
 # --------------------------------------------------------------------------- #
-# Cached data + compute  (caches are cleared on demand / by the auto-refresh
-# loop so the heatmap can go live; otherwise disk cache keeps runs fast.)
+# Cached data + compute.
+#   - st.cache_data wraps the expensive Yahoo fetch + backtest calls (per-run).
+#   - The final heatmap/validate ROWS are persisted to the DB cache
+#     (core/cache_db.py) so a reload renders instantly while a background worker
+#     recomputes and writes fresh rows back -- "old data now, new data shortly".
 # --------------------------------------------------------------------------- #
 @st.cache_data(ttl=3600, show_spinner=False)
 def load_one(ticker: str, period: str, fresh: bool) -> pd.DataFrame:
@@ -107,95 +122,72 @@ def load_universe(tickers: tuple, period: str, fresh: bool) -> dict:
 @st.cache_data(ttl=3600, show_spinner=False)
 def scan_universe(tickers: tuple, period: str, fresh: bool) -> list[dict]:
     """Today's signal for every stock (no backtest) -- powers the Universe tab."""
-    data = load_universe(tickers, period, fresh)
-    out = []
-    for t, df in data.items():
-        try:
-            s = signals.score(df, t)
-            out.append(dict(ticker=t, price=s.price, score=s.score,
-                            verdict=s.verdict, atr=s.atr, notes=s.notes))
-        except Exception:  # noqa: BLE001
-            pass
-    return out
+    return compute.scan_rows(load_universe(tickers, period, fresh))
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def recommend_universe(tickers: tuple, period: str, fresh: bool) -> list[dict]:
     """Signal + per-stock backtest edge for BUY-rated names -- powers the heatmap."""
-    data = load_universe(tickers, period, fresh)
-    cands = []
-    for t, df in data.items():
-        try:
-            s = signals.score(df, t)
-            if s.verdict != "BUY":
-                continue
-            bt = backtest.run(df, t, capital_per_trade=REF_CAPITAL, style="delivery")
-            exp_pct = bt.get("expectancy_pct", 0) or 0
-            sharpe = bt.get("sharpe", 0) or 0
-            n_tr = bt.get("trades", 0)
-            edge_ok = n_tr >= 5 and exp_pct > 0
-            sharpe_bonus = max(min(sharpe, 2.0), -1.0) * 6
-            conviction = s.score + (10 if edge_ok else (-15 if n_tr >= 5 else 0)) + sharpe_bonus
-            if edge_ok and s.score >= 70 and sharpe >= 1.0:
-                tag = "STRONG"
-            elif edge_ok and sharpe > 0:
-                tag = "OK"
-            else:
-                tag = "CAUTION"
-            cands.append(dict(ticker=t, price=s.price, score=s.score, atr=s.atr,
-                              win=bt.get("win_rate_pct", 0), exp_pct=exp_pct,
-                              sharpe=sharpe, n_tr=n_tr, conviction=round(conviction, 1),
-                              tag=tag, edge_ok=edge_ok, notes=s.notes))
-        except Exception:  # noqa: BLE001
-            pass
-    cands.sort(key=lambda x: x["conviction"], reverse=True)
-    return cands
+    return compute.recommend_rows(load_universe(tickers, period, fresh))
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def heatmap_data(tickers: tuple, period: str, fresh: bool) -> list[dict]:
     """One row per stock for the heatmap: signal + (for BUY) backtest edge."""
-    recs = {r["ticker"]: r for r in recommend_universe(tickers, period, fresh)}
-    out = []
-    for r in scan_universe(tickers, period, fresh):
-        d = dict(ticker=r["ticker"], price=r["price"], score=r["score"],
-                 verdict=r["verdict"], atr=r["atr"], tag="—", conviction=float(r["score"]),
-                 edge_ok=False, exp_pct=None, sharpe=None, n_tr=0, notes=r["notes"])
-        m = recs.get(r["ticker"])
-        if m:
-            d.update(tag=m["tag"], conviction=m["conviction"], edge_ok=m["edge_ok"],
-                     exp_pct=m["exp_pct"], sharpe=m["sharpe"], n_tr=m["n_tr"], notes=m["notes"])
-        out.append(d)
-    return out
+    return compute.heatmap_rows(load_universe(tickers, period, fresh))
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def validate_universe(tickers: tuple, period: str, fresh: bool, capital: float) -> dict:
     """Whole-universe aggregate edge (the honesty check) -- powers Validate."""
-    data = load_universe(tickers, period, fresh)
-    all_trades, per_stock = [], []
-    for t, df in data.items():
+    return compute.validate_rows(load_universe(tickers, period, fresh), capital)
+
+
+# --------------------------------------------------------------------------- #
+# Persistent results cache + background refresh worker
+# --------------------------------------------------------------------------- #
+def universe_cache_key(universe: tuple, period: str) -> str:
+    """Stable DB-cache key for a (universe, history window) combination."""
+    return ",".join(universe) + "|" + period
+
+
+_refresh_active: set[str] = set()
+_refresh_lock = threading.Lock()
+
+
+def validate_cache_key(cache_key: str, capital: float) -> str:
+    return f"{cache_key}|val|{capital:g}"
+
+
+def _spawn_background_refresh(cache_key: str, tickers: tuple, period: str,
+                              capital: float | None = None) -> None:
+    """Recompute one (universe, period) in a daemon thread and write the result
+    back to the DB cache, so the next reload renders fresh data instantly.
+    Optionally also recomputes the whole-universe validate aggregate for a given
+    capital. No-op while a refresh for that key is already running -- rapid reruns
+    can never pile up duplicate workers."""
+    with _refresh_lock:
+        if cache_key in _refresh_active:
+            return
+        _refresh_active.add(cache_key)
+
+    def _work():
         try:
-            r = backtest.run(df, t, capital_per_trade=capital, style="delivery")
-            if r.get("trades", 0) > 0:
-                all_trades.extend(r["_trades"])
-                per_stock.append(r)
-        except Exception:  # noqa: BLE001
-            pass
-    if not all_trades:
-        return {}
-    net = np.array([tr.net_pnl for tr in all_trades])
-    wins, losses = net[net > 0], net[net <= 0]
-    pf = wins.sum() / -losses.sum() if losses.sum() < 0 else float("inf")
-    total_tax, _ = tax.tax_on_realized([(tr.net_pnl, tr.exit_date, tr.bucket) for tr in all_trades])
-    return dict(
-        trades=len(all_trades), win=len(wins) / len(all_trades) * 100, pf=pf,
-        exp=net.mean(), avg_win=wins.mean() if len(wins) else 0,
-        avg_loss=losses.mean() if len(losses) else 0,
-        profitable=sum(1 for r in per_stock if r["net_pnl_after_tax"] > 0),
-        n_stocks=len(per_stock), charges=sum(tr.charges for tr in all_trades),
-        tax=total_tax, after_tax=net.sum() - total_tax,
-    )
+            data = data_fetch.fetch_universe(list(tickers), period=period, use_cache=True)
+            rows = compute.heatmap_rows(data)
+            if rows:
+                cache_db.save_cached(cache_key, rows)
+            if capital is not None:
+                cache_db.save_cached(validate_cache_key(cache_key, capital),
+                                     [compute.validate_rows(data, capital)])
+        except Exception as e:  # noqa: BLE001
+            print(f"[kratos] background refresh failed: {e}")
+        finally:
+            with _refresh_lock:
+                _refresh_active.discard(cache_key)
+
+    threading.Thread(target=_work, daemon=True,
+                     name=f"kratos-refresh-{cache_key[:24]}").start()
 
 
 # --------------------------------------------------------------------------- #
@@ -262,17 +254,49 @@ def clear_data_cache():
         f.clear()
 
 
+def parse_watchlist_text(text: str) -> list[str]:
+    """Turn freeform user input into clean NSE symbols (comments + blanks dropped)."""
+    out: list[str] = []
+    for line in text.splitlines():
+        sym = line.split("#", 1)[0].strip().upper()
+        if not sym:
+            continue
+        if sym.endswith(".NS"):
+            sym = sym[:-3]
+        if sym not in out:
+            out.append(sym)
+    return out
+
+
+def save_watchlist(tickers: list[str]) -> str:
+    """Write tickers to watchlist.txt, preserving the file's comment header."""
+    path = config.DEFAULT_WATCHLIST
+    header = []
+    if os.path.exists(path):
+        with open(path) as f:
+            for line in f:
+                if not line.strip() or line.strip().startswith("#"):
+                    header.append(line)
+    with open(path, "w") as f:
+        f.writelines(header)
+        if header and not header[-1].endswith("\n"):
+            f.write("\n")
+        for t in tickers:
+            f.write(f"{t}\n")
+    return path
+
+
 # --------------------------------------------------------------------------- #
 # Persistent state
 # --------------------------------------------------------------------------- #
 state = st.session_state
 for k in ("univ", "univ_key", "dd", "dd_key", "val", "val_key",
-          "need_refresh", "last_pull"):
+          "need_refresh", "last_pull", "last_clear"):
     if k not in state:
         if k == "need_refresh":
             state.need_refresh = True
-        elif k == "last_pull":
-            state.last_pull = 0.0
+        elif k in ("last_pull", "last_clear"):
+            setattr(state, k, 0.0)
         else:
             setattr(state, k, None)
 
@@ -285,16 +309,20 @@ with st.sidebar:
     st.caption("Live heatmap · Nifty 50 + watchlist · no ML")
     st.subheader("Setup")
     capital = st.number_input("Capital per trade (₹)", min_value=1_000,
-                              value=200_000, step=10_000)
-    period = st.selectbox("History window", ["2y", "3y", "5y"], index=1)
-    uni_mode = st.radio("Universe", ["Nifty 50 + watchlist", "Nifty 50 only", "Watchlist only"])
-    fresh = st.checkbox("Live mode (bypass cache)", value=False)
-    auto = st.selectbox("Auto-refresh", ["Off", "30 sec", "1 min", "5 min", "15 min"], index=3)
+                              value=200_000, step=10_000, key="capital")
+    period = st.selectbox("History window", ["2y", "3y", "5y"], index=1, key="period")
+    uni_mode = st.radio("Universe", ["Nifty 50 + watchlist", "Nifty 50 only", "Watchlist only"],
+                        key="uni_mode")
+    fresh = st.checkbox("Live mode (bypass cache)", value=False, key="fresh")
+    auto = st.selectbox("Auto-refresh", ["Off", "30 sec", "1 min", "5 min", "15 min"],
+                        index=3, key="auto")
     st.button("↻ Refresh now", type="primary", key="refresh_now",
               on_click=lambda: state.update(need_refresh=True))
-    extra = [t for t in config.build_universe() if t not in config.NIFTY_50]
+    watch = config.load_watchlist(None)   # one DB read, reused for the whole script
+    extra = [t for t in watch if t not in config.NIFTY_50]
     if extra:
-        st.caption(f"**watchlist.txt** adds {len(extra)} names — "
+        src = "Supabase" if watchlist_db.available() else "watchlist.txt"
+        st.caption(f"**{src}** adds {len(extra)} names — "
                    f"{', '.join(extra[:5])}{' …' if len(extra) > 5 else ''}")
     st.divider()
     st.caption("⚠️ Research & learning tool. **Not investment advice.** "
@@ -303,9 +331,9 @@ with st.sidebar:
 if uni_mode == "Nifty 50 only":
     universe = tuple(config.NIFTY_50)
 elif uni_mode == "Watchlist only":
-    universe = tuple(config.build_universe(only_watchlist=True))
+    universe = tuple(watch)
 else:
-    universe = tuple(config.build_universe())
+    universe = tuple(dict.fromkeys(list(config.NIFTY_50) + watch))
 
 AUTO_S = {"Off": None, "30 sec": 30, "1 min": 60, "5 min": 300, "15 min": 900}
 
@@ -316,7 +344,8 @@ st.markdown(
     f"""<div class="hero">
       <div class="hero-title">kratos <span class="hero-sub">— what to do today</span></div>
       <div class="hero-tag">Bigger + greener tile = stronger candidate to consider · full Indian
-      cost + tax stack · {len(universe)} stocks · auto-updates every {auto.lower()}</div>
+      cost + tax stack · {len(universe)} stocks
+      {('· auto-updates every ' + auto.lower()) if AUTO_S[auto] else '· auto-update off'}</div>
       {badge('BUY', 'badge-buy')} {badge('WATCH', 'badge-watch')} {badge('AVOID', 'badge-avoid')}
       <span style="color:#8b98a9;font-size:.85rem;margin-left:6px">
       tile colour = signal score (0–100) · tile size = conviction</span>
@@ -327,8 +356,8 @@ st.warning("**No demonstrated edge.** Backtested across the Nifty 50 this strate
            "loses money after costs (see *Validate*). This app reports signals and "
            "*expectancy* honestly — it does **not** place trades and is **not** advice.")
 
-tab_heat, tab_univ, tab_dd, tab_val, tab_about = st.tabs(
-    ["🔥 Heatmap", "📊 Universe", "🔍 Deep dive", "✅ Validate", "ℹ️ About"])
+tab_heat, tab_univ, tab_dd, tab_watch, tab_val, tab_about = st.tabs(
+    ["🔥 Heatmap", "📊 Universe", "🔍 Deep dive", "📝 Watchlist", "✅ Validate", "ℹ️ About"])
 
 
 # =========================================================================== #
@@ -369,6 +398,7 @@ def build_treemap(rows: list[dict], group_by: str) -> px.treemap:
     fig.update_layout(
         height=620, margin=dict(t=6, b=6, l=6, r=6),
         paper_bgcolor="rgba(0,0,0,0)", font=dict(color="#c6d0dc"),
+        dragmode=False,
         coloraxis_colorbar=dict(title="Score", thickness=12, len=0.6,
                                 x=1.0, y=0.5, outlinewidth=0,
                                 tickfont=dict(size=11)))
@@ -376,87 +406,124 @@ def build_treemap(rows: list[dict], group_by: str) -> px.treemap:
 
 
 with tab_heat:
+    interval_s = AUTO_S[auto]
+    if state.need_refresh or (interval_s and time.time() - state.last_clear > interval_s):
+        clear_data_cache()
+        state.need_refresh = False
+        state.last_clear = time.time()
+
     def heat_view():
-        interval_s = AUTO_S[auto]
-        if state.need_refresh or (interval_s and time.time() - state.last_pull > interval_s):
-            clear_data_cache()
-            state.need_refresh = False
-        with st.spinner(f"Updating {len(universe)} stocks…"):
-            rows = heatmap_data(universe, period, fresh)
-        state.last_pull = time.time()
+        max_age = interval_s or 300  # background refresh cadence (5 min default)
+        cache_key = universe_cache_key(universe, period)
+
+        if fresh:
+            # Live mode: the user explicitly wants a fresh pull now -- block for it,
+            # then warm the DB cache so the next load is instant.
+            with st.spinner(f"Updating {len(universe)} stocks…"):
+                rows = heatmap_data(universe, period, True)
+            cache_db.save_cached(cache_key, rows)
+            shown_ts = state.last_pull = time.time()
+            stale = False
+        else:
+            cached = cache_db.load_cached(cache_key, max_age=max_age)
+            if cached is not None:
+                # Show the cached result instantly; refresh in the background.
+                rows = cached["rows"]
+                shown_ts = state.last_pull = cached["computed_at"]
+                stale = cached["stale"]
+                if stale:
+                    _spawn_background_refresh(cache_key, universe, period)
+            else:
+                # Nothing cached yet -- the one-time full build, then persist it.
+                with st.spinner(f"First run — building signals for {len(universe)} stocks…"):
+                    rows = heatmap_data(universe, period, False)
+                cache_db.save_cached(cache_key, rows)
+                shown_ts = state.last_pull = time.time()
+                stale = False
 
         if not rows:
-            st.info("No data fetched — Yahoo may be rate-limiting. Try again shortly or pick a "
-                    "different universe.")
+            st.info("No data yet — Yahoo may be rate-limiting, or nothing is cached. "
+                    "Try again shortly or pick a different universe.")
+            return
+
+        if stale:
+            st.caption(f"Showing cached results from "
+                       f"{time.strftime('%H:%M:%S', time.localtime(shown_ts))} IST — "
+                       "refreshing in the background…")
+
+        group_by = "Verdict"
+        fig = build_treemap(rows, group_by)
+        st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+
+        buys = sorted([r for r in rows if r["verdict"] == "BUY"],
+                      key=lambda r: r["conviction"], reverse=True)
+        top = buys[0] if buys else sorted(rows, key=lambda r: r["score"], reverse=True)[0]
+
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("BUY signals", len(buys))
+        c2.metric("Top pick", top["ticker"])
+        c3.metric("Top pick score", f"{top['score']:.0f}/100")
+        c4.metric("Top pick edge", top["tag"] if top["tag"] != "—" else "no BUY",
+                  "hold cash" if not buys else None)
+
+        st.markdown("### Shortlist — ranked by conviction")
+        shortlist = buys[:4] if buys else sorted(rows, key=lambda r: r["score"], reverse=True)[:4]
+        cols = st.columns(4)
+        for col, cand in zip(cols, shortlist):
+            with col:
+                stop, target, risk, reward = trade_plan(cand["price"], cand["atr"])
+                rr = f"{reward / risk:.2f}" if risk > 0 else "—"
+                hist = cand["n_tr"] >= 5
+                with st.container(border=True):
+                    h, b = st.columns([1, 2.2])
+                    with h:
+                        st.markdown(score_ring(cand["score"]), unsafe_allow_html=True)
+                    with b:
+                        st.markdown(f'<div class="ticker-name">{cand["ticker"]}</div>'
+                                    f'<div style="margin-top:4px">{tag_badge(cand["tag"])}</div>'
+                                    f'<div class="ticker-sub">conviction {cand["conviction"]:.1f}</div>',
+                                    unsafe_allow_html=True)
+                    g1, g2, g3, g4 = st.columns(4)
+                    g1.markdown(mini("Price", inr(cand["price"])), unsafe_allow_html=True)
+                    g2.markdown(mini("Exp/trade", f'{cand["exp_pct"]:.2f}%' if hist else "—",
+                                     "#4ade80" if (cand["exp_pct"] or 0) > 0 else "#f87171"),
+                                unsafe_allow_html=True)
+                    g3.markdown(mini("Sharpe", f'{cand["sharpe"]:.2f}' if hist else "—"),
+                                unsafe_allow_html=True)
+                    g4.markdown(mini("R : R", rr), unsafe_allow_html=True)
+
+        st.markdown("### Plan for the top pick")
+        stop, target, risk, reward = trade_plan(top["price"], top["atr"])
+        p1, p2, p3, p4 = st.columns(4)
+        p1.metric("Entry ~", inr(top["price"]))
+        p2.metric("Stop", inr(stop), f"-{inr(risk)}/sh", delta_color="inverse")
+        p3.metric("Target", inr(target), f"+{inr(reward)}/sh")
+        p4.metric("Reward : Risk", f"{reward / risk:.2f} : 1" if risk > 0 else "—")
+        p = pocket(top["price"], target, capital)
+        if p:
+            st.markdown(f"**If target hits** ({inr(capital)} → {p['qty']} shares): "
+                        f"gross {inr(p['gross'])} − charges {inr(p['charges'])} − "
+                        f"tax/{p['bucket']} {inr(p['tax'])} = "
+                        f"**{inr(p['net'])} in pocket**.")
         else:
-            group_by = "Verdict"
-            fig = build_treemap(rows, group_by)
-            st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+            st.info(f"You can't afford 1 share of {top['ticker']} with {inr(capital)}.")
+        st.caption("Read: " + " · ".join(top["notes"]))
+        with st.expander(f"Chart · {top['ticker']} vs SMA 50/200"):
+            try:
+                price_chart(load_one(top["ticker"], period, fresh))
+            except Exception as e:  # noqa: BLE001
+                st.caption(f"chart unavailable: {e}")
 
-            buys = sorted([r for r in rows if r["verdict"] == "BUY"],
-                          key=lambda r: r["conviction"], reverse=True)
-            top = buys[0] if buys else sorted(rows, key=lambda r: r["score"], reverse=True)[0]
+        st.caption(f"Last updated {time.strftime('%H:%M:%S', time.localtime(shown_ts))} IST · "
+                   f"bigger + greener = stronger. Colour = score, size = conviction "
+                   f"(score + historical edge). Hover any tile for detail.")
 
-            c1, c2, c3, c4 = st.columns(4)
-            c1.metric("BUY signals", len(buys))
-            c2.metric("Top pick", top["ticker"])
-            c3.metric("Top pick score", f"{top['score']:.0f}/100")
-            c4.metric("Top pick edge", top["tag"] if top["tag"] != "—" else "no BUY",
-                      "hold cash" if not buys else None)
+    heat_view()
 
-            st.markdown("### Shortlist — ranked by conviction")
-            shortlist = buys[:4] if buys else sorted(rows, key=lambda r: r["score"], reverse=True)[:4]
-            cols = st.columns(4)
-            for col, cand in zip(cols, shortlist):
-                with col:
-                    stop, target, risk, reward = trade_plan(cand["price"], cand["atr"])
-                    rr = f"{reward / risk:.2f}" if risk > 0 else "—"
-                    hist = cand["n_tr"] >= 5
-                    with st.container(border=True):
-                        h, b = st.columns([1, 2.2])
-                        with h:
-                            st.markdown(score_ring(cand["score"]), unsafe_allow_html=True)
-                        with b:
-                            st.markdown(f'<div class="ticker-name">{cand["ticker"]}</div>'
-                                        f'<div style="margin-top:4px">{tag_badge(cand["tag"])}</div>'
-                                        f'<div class="ticker-sub">conviction {cand["conviction"]:.1f}</div>',
-                                        unsafe_allow_html=True)
-                        g1, g2, g3, g4 = st.columns(4)
-                        g1.markdown(mini("Price", inr(cand["price"])), unsafe_allow_html=True)
-                        g2.markdown(mini("Exp/trade", f'{cand["exp_pct"]:.2f}%' if hist else "—",
-                                         "#4ade80" if (cand["exp_pct"] or 0) > 0 else "#f87171"),
-                                    unsafe_allow_html=True)
-                        g3.markdown(mini("Sharpe", f'{cand["sharpe"]:.2f}' if hist else "—"),
-                                    unsafe_allow_html=True)
-                        g4.markdown(mini("R : R", rr), unsafe_allow_html=True)
-
-            st.markdown("### Plan for the top pick")
-            stop, target, risk, reward = trade_plan(top["price"], top["atr"])
-            p1, p2, p3, p4 = st.columns(4)
-            p1.metric("Entry ~", inr(top["price"]))
-            p2.metric("Stop", inr(stop), f"-{inr(risk)}/sh", delta_color="inverse")
-            p3.metric("Target", inr(target), f"+{inr(reward)}/sh")
-            p4.metric("Reward : Risk", f"{reward / risk:.2f} : 1" if risk > 0 else "—")
-            p = pocket(top["price"], target, capital)
-            if p:
-                st.markdown(f"**If target hits** ({inr(capital)} → {p['qty']} shares): "
-                            f"gross {inr(p['gross'])} − charges {inr(p['charges'])} − "
-                            f"tax/{p['bucket']} {inr(p['tax'])} = "
-                            f"**{inr(p['net'])} in pocket**.")
-            else:
-                st.info(f"You can't afford 1 share of {top['ticker']} with {inr(capital)}.")
-            st.caption("Read: " + " · ".join(top["notes"]))
-            with st.expander(f"Chart · {top['ticker']} vs SMA 50/200"):
-                try:
-                    price_chart(load_one(top["ticker"], period, fresh))
-                except Exception as e:  # noqa: BLE001
-                    st.caption(f"chart unavailable: {e}")
-
-            st.caption(f"Last updated {time.strftime('%H:%M:%S')} IST · "
-                       f"bigger + greener = stronger. Colour = score, size = conviction "
-                       f"(score + historical edge). Hover any tile for detail.")
-
-    st.fragment(heat_view, run_every=AUTO_S[auto])
+    if interval_s:
+        st.html(
+            "<script>setTimeout(function(){ window.location.reload(); }, "
+            f"{interval_s * 1000});</script>")
 
 
 # =========================================================================== #
@@ -466,9 +533,17 @@ with tab_univ:
     st.subheader(f"Rank the universe ({len(universe)} stocks) by today's signal")
     key = (universe, period, fresh)
     if state.univ_key != key:
-        with st.spinner("Scoring…"):
-            state.univ = scan_universe(universe, period, fresh)
-            state.univ_key = key
+        cached = None if fresh else cache_db.load_cached(
+            universe_cache_key(universe, period), max_age=AUTO_S[auto] or 300)
+        if cached is not None and cached["rows"]:
+            state.univ = [{"ticker": r["ticker"], "price": r["price"],
+                           "score": r["score"], "verdict": r["verdict"],
+                           "atr": r.get("atr", 0), "notes": r.get("notes", [])}
+                          for r in cached["rows"]]
+        else:
+            with st.spinner("Scoring…"):
+                state.univ = scan_universe(universe, period, fresh)
+        state.univ_key = key
     if state.univ:
         rows = sorted(state.univ, key=lambda r: r["score"], reverse=True)
         buys = sum(1 for r in rows if r["verdict"] == "BUY")
@@ -556,17 +631,84 @@ with tab_dd:
 
 
 # =========================================================================== #
+# 📝 Watchlist — add / remove stocks to scan
+# =========================================================================== #
+with tab_watch:
+    st.subheader("Your watchlist")
+    db_ok = watchlist_db.available()
+    source = "Supabase Postgres DB" if db_ok else "`watchlist.txt` (no Supabase creds found)"
+    st.caption(f"Stocks beyond the Nifty 50 that get scanned in the heatmap, universe and "
+               f"deep dive. One NSE symbol per line — `.NS` optional, `#` comments allowed. "
+               f"Source: **{source}**.")
+    current = config.load_watchlist(None)
+    text = st.text_area("Tickers (one per line)", value="\n".join(current),
+                        height=210, key="watch_text")
+    b1, b2, b3 = st.columns([1, 1, 2])
+    with b1:
+        if st.button("💾 Save", type="primary", key="save_watch"):
+            tickers = parse_watchlist_text(text)
+            if db_ok:
+                try:
+                    n = watchlist_db.save_tickers(tickers)
+                    clear_data_cache()
+                    st.toast(f"Saved {n} symbols to Supabase — refetching.")
+                    st.rerun()
+                except Exception as e:  # noqa: BLE001
+                    st.error(f"Could not write to Supabase: {e}. Nothing was saved.")
+            else:
+                path = save_watchlist(tickers)
+                clear_data_cache()
+                st.toast(f"Saved {len(tickers)} symbols to {path} — refetching.")
+                st.rerun()
+    with b2:
+        if st.button("↺ Reload from source", key="reload_watch"):
+            st.session_state.pop("watch_text", None)
+            st.rerun()
+    with b3:
+        st.caption(f"{len(current)} watchlist names currently scanned"
+                   f"{'' if current else ' (none yet — add some above)'}.")
+
+    deduped = [t for t in parse_watchlist_text(text) if t in config.NIFTY_50]
+    if deduped:
+        st.info("Duplicate of Nifty 50: " + ", ".join(deduped) +
+                " — auto-removed from the universe (harmless).")
+    if db_ok:
+        st.caption("Supabase is configured — saves go to the `watchlist` table (created "
+                   "automatically). `watchlist.txt` is the fallback if the DB is down.")
+    else:
+        st.caption("Saved to `watchlist.txt` in the project folder. Unknown/illiquid "
+                   "symbols are skipped gracefully by the data fetcher.")
+
+
+# =========================================================================== #
 # ✅ Validate — the honest answer
 # =========================================================================== #
 with tab_val:
     st.subheader("Whole-universe aggregate edge — the honest answer")
     vk = (universe, period, fresh, capital)
-    if state.val_key != vk:
-        with st.spinner(f"Backtesting {len(universe)} stocks ({period})..."):
-            state.val = validate_universe(universe, period, fresh, capital)
+    val_key = universe_cache_key(universe, period)
+    if fresh:
+        if state.val_key != vk:
+            with st.spinner(f"Backtesting {len(universe)} stocks ({period})..."):
+                v = validate_universe(universe, period, True, capital)
+            cache_db.save_cached(validate_cache_key(val_key, capital), [v])
+            state.val = v
             state.val_key = vk
+    else:
+        vc = cache_db.load_cached(validate_cache_key(val_key, capital),
+                                  max_age=interval_s or 300)
+        if vc is not None and vc["rows"]:
+            state.val = vc["rows"][0]   # may be {} = completed run with no trades
+            state.val_key = vk
+        else:
+            _spawn_background_refresh(val_key, universe, period, capital=capital)
+            state.val = None
+            state.val_key = None
     v = state.val
-    if not v:
+    if v is None:
+        st.info("Aggregate validation runs in the background after the first load — it "
+                "appears here on the next refresh. Tick **Live mode** to force it now.")
+    elif not v:
         st.info("No trades generated.")
     else:
         m1, m2, m3, m4 = st.columns(4)

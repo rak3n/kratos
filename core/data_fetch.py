@@ -16,7 +16,7 @@ import time
 
 import pandas as pd
 
-import config
+from . import config
 
 
 def _cache_path(symbol: str, interval: str, period: str) -> str:

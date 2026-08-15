@@ -23,8 +23,8 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
-import indicators
-import patterns
+from . import indicators
+from . import patterns
 
 # Factor weights (max positive points). Sum to 100 at full bullish alignment.
 WEIGHTS = {

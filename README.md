@@ -62,6 +62,24 @@ python cli.py scan --watchlist myfile.txt   # use a different file
 The `.NS` suffix is optional (`BSE` and `BSE.NS` both work). Unknown/illiquid symbols
 are skipped gracefully with a warning rather than crashing the run.
 
+### Optional: keep the watchlist in Supabase (Postgres)
+
+If `SUPABASE_DB_*` credentials exist (in `.env` or the environment — see
+[`.env.example`](.env.example)), the watchlist is loaded from a `watchlist` table
+(auto-created on first use) instead of `watchlist.txt`, which stays as a fallback:
+
+```env
+SUPABASE_DB_HOST=aws-0-ap-northeast-2.pooler.supabase.com
+SUPABASE_DB_PORT=6543
+SUPABASE_DB_NAME=postgres
+SUPABASE_DB_USER=postgres.<project-ref>
+SUPABASE_DB_PASSWORD=<password>
+# SUPABASE_DB_SSLMODE=require   # require (default) | verify-full | disable
+```
+
+The web app's **Watchlist** tab reads and writes that table. `.env` is gitignored;
+on Streamlit Cloud / Hugging Face Spaces set the same variables in your secrets.
+
 ## `recommend` — your "best bet" shortlist
 
 This is the decision command. It scans the Nifty 50, keeps only BUY-rated stocks, and

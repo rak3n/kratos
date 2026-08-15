@@ -13,6 +13,8 @@ Sources (verified June 2026):
   - SEBI charge: Rs 10 per crore
   - GST: 18% on (brokerage + txn charge + SEBI charge)
 """
+import os
+
 
 # --------------------------------------------------------------------------
 # Universe: Nifty 50 (yfinance needs the ".NS" suffix for NSE symbols)
@@ -37,18 +39,37 @@ def to_yf_symbol(ticker: str) -> str:
     return t if t.endswith(".NS") else f"{t}.NS"
 
 
-# A watchlist.txt in the working dir (if present) is auto-merged into the universe.
-DEFAULT_WATCHLIST = "watchlist.txt"
+# A watchlist.txt in the data dir (if present) is auto-merged into the universe.
+# When Supabase credentials are configured, the DB watchlist table is preferred.
+DEFAULT_WATCHLIST = "data/watchlist.txt"
 
 
-def load_watchlist(path: str) -> list[str]:
+def _supabase_available() -> bool:
+    try:
+        from . import watchlist_db
+        return watchlist_db.available()
+    except Exception:  # noqa: BLE001 - missing dependency or import error
+        return False
+
+
+def load_watchlist(path: str | None = None, use_db: bool | None = None) -> list[str]:
     """
-    Read tickers from a plain-text file: one symbol per line. Blank lines and
-    anything after a '#' are ignored. Symbols are upper-cased and de-suffixed
-    (strip a trailing '.NS' if the user added one). Returns [] if file missing.
+    Read tickers to watch. With Supabase credentials configured, reads the
+    `watchlist` table from the DB (file is the fallback). Otherwise reads a
+    plain-text file: one symbol per line, anything after a '#' ignored.
+    Returns [] if nothing is configured / file missing.
     """
-    import os
-    if not path or not os.path.exists(path):
+    if use_db is None:
+        use_db = _supabase_available()
+    if use_db:
+        try:
+            from . import watchlist_db
+            return watchlist_db.load_tickers()
+        except Exception as e:  # noqa: BLE001 - DB down; degrade to the file
+            print(f"  ! supabase unavailable, falling back to file: {e}")
+    if not path:
+        path = DEFAULT_WATCHLIST
+    if not os.path.exists(path):
         return []
     out: list[str] = []
     with open(path) as f:
@@ -66,13 +87,11 @@ def build_universe(watchlist_path: str | None = None,
                    only_watchlist: bool = False) -> list[str]:
     """
     Compose the universe to scan: Nifty 50 plus any watchlist tickers (deduped,
-    order preserved). If watchlist_path is None, auto-use ./watchlist.txt when it
-    exists. With only_watchlist=True, use ONLY the watchlist.
+    order preserved). The watchlist comes from Supabase when credentials are set,
+    else from ./watchlist.txt (or watchlist_path). With only_watchlist=True,
+    use ONLY the watchlist.
     """
-    import os
-    if watchlist_path is None and os.path.exists(DEFAULT_WATCHLIST):
-        watchlist_path = DEFAULT_WATCHLIST
-    extra = load_watchlist(watchlist_path) if watchlist_path else []
+    extra = load_watchlist(watchlist_path)
     base = [] if only_watchlist else list(NIFTY_50)
     seen: set[str] = set()
     universe: list[str] = []

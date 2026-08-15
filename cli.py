@@ -21,7 +21,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-import config
+from core import config
 
 
 def _bar(score: float, width: int = 20) -> str:
@@ -31,8 +31,8 @@ def _bar(score: float, width: int = 20) -> str:
 
 def _net_in_pocket(price, target, capital, style="delivery", holding_days=30):
     """What you actually keep if the target hits: after Zerodha charges AND tax."""
-    import costs
-    import tax
+    from core import costs
+    from core import tax
     qty = int(capital // price)
     if qty <= 0:
         return None
@@ -51,7 +51,7 @@ def _feasibility(price, capital, style="delivery"):
     """Can the user afford this stock, and how badly do costs eat their position?
     Returns (affordable, qty, cost_drag_pct). Cost drag = round-trip charges as a
     % of the position value -- a flat-fee tax that hurts small positions most."""
-    import costs
+    from core import costs
     qty = int(capital // price)
     if qty < 1:
         return False, 0, None
@@ -72,8 +72,8 @@ def _print_pocket(price, target, capital, style="delivery"):
 
 
 def cmd_analyze(args):
-    import data_fetch
-    import signals
+    from core import data_fetch
+    from core import signals
 
     df = data_fetch.fetch(args.ticker, period=args.period, use_cache=not args.refresh)
     sig = signals.score(df, args.ticker.upper())
@@ -110,8 +110,8 @@ def cmd_analyze(args):
 
 
 def cmd_scan(args):
-    import data_fetch
-    import signals
+    from core import data_fetch
+    from core import signals
 
     print(f"Scanning Nifty 50 ({args.period} of data)... first run downloads, then caches.\n")
     rows = []
@@ -144,9 +144,9 @@ def cmd_recommend(args):
     score that blends (a) today's signal strength with (b) whether the strategy has
     historically made money on that specific stock. The second part is what stops
     you acting on a pretty-but-unreliable signal."""
-    import backtest
-    import data_fetch
-    import signals
+    from core import backtest
+    from core import data_fetch
+    from core import signals
 
     # Capital is a real input: prompt if not supplied via --capital.
     if args.capital is None:
@@ -282,8 +282,8 @@ def cmd_recommend(args):
 
 
 def cmd_backtest(args):
-    import backtest
-    import data_fetch
+    from core import backtest
+    from core import data_fetch
 
     df = data_fetch.fetch(args.ticker, period=args.period)
     r = backtest.run(
@@ -335,8 +335,8 @@ def _backtest_verdict(r) -> str:
 def cmd_validate(args):
     """Backtest the strategy across the WHOLE universe and aggregate -- this is
     the honest answer to 'does it win, and how often?'"""
-    import backtest
-    import data_fetch
+    from core import backtest
+    from core import data_fetch
 
     universe = config.build_universe(args.watchlist, args.only_watchlist)
     print(f"Validating strategy across {len(universe)} stocks ({args.period})... "
@@ -358,7 +358,7 @@ def cmd_validate(args):
         return
 
     import numpy as np
-    import tax
+    from core import tax
     net = np.array([tr.net_pnl for tr in all_trades])
     wins = net[net > 0]
     losses = net[net <= 0]
@@ -396,8 +396,8 @@ def cmd_validate(args):
 
 
 def cmd_costs(args):
-    import costs
-    import tax
+    from core import costs
+    from core import tax
 
     cb = costs.round_trip(args.buy, args.sell, style=args.style)
     gross = args.sell - args.buy

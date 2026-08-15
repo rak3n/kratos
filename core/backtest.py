@@ -24,11 +24,11 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-import config
-import costs
-import indicators
-import signals
-import tax
+from . import config
+from . import costs
+from . import indicators
+from . import signals
+from . import tax
 
 
 @dataclass
