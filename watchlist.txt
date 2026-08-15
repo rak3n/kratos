@@ -1,0 +1,21 @@
+# kratos watchlist -- extra NSE stocks to scan beyond the Nifty 50.
+#
+# Rules:
+#   - One NSE symbol per line (the same symbol you'd see on nseindia.com).
+#   - The ".NS" suffix is optional; "BSE" and "BSE.NS" both work.
+#   - Anything after a '#' is a comment. Blank lines are ignored.
+#   - Duplicates of Nifty 50 names (e.g. HDFCBANK) are auto-removed.
+#
+# This file is auto-merged into scan/recommend/validate when present.
+# Use --only-watchlist to scan ONLY these names (skip the Nifty 50).
+# Use --watchlist <path> to point at a different file.
+
+BSE
+GOLDCASE
+HDFCBANK      # already in Nifty 50 -> deduped, harmless
+NIFTYBEES
+NIFYADD
+ONGC
+INDIGO
+COCHINM
+TATASTEEL
