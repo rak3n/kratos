@@ -491,6 +491,16 @@ with tab_heat:
                     g3.markdown(mini("Sharpe", f'{cand["sharpe"]:.2f}' if hist else "—"),
                                 unsafe_allow_html=True)
                     g4.markdown(mini("R : R", rr), unsafe_allow_html=True)
+                    s1, s2 = st.columns(2)
+                    s1.markdown(mini("Stop", inr(stop), "#f87171"), unsafe_allow_html=True)
+                    s2.markdown(mini("Target", inr(target), "#4ade80"), unsafe_allow_html=True)
+                    pk = pocket(cand["price"], target, capital)
+                    if pk:
+                        t1, t2 = st.columns(2)
+                        t1.markdown(mini("Tax", inr(pk["tax"]), "#fbbf24"), unsafe_allow_html=True)
+                        t2.markdown(mini("In pocket", inr(pk["net"]),
+                                          "#4ade80" if pk["net"] > 0 else "#f87171"),
+                                    unsafe_allow_html=True)
 
         st.markdown("### Plan for the top pick")
         stop, target, risk, reward = trade_plan(top["price"], top["atr"])
