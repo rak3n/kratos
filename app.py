@@ -291,7 +291,7 @@ def save_watchlist(tickers: list[str]) -> str:
 # --------------------------------------------------------------------------- #
 state = st.session_state
 for k in ("univ", "univ_key", "dd", "dd_key", "val", "val_key",
-          "need_refresh", "last_pull", "last_clear"):
+          "val_quick", "need_refresh", "last_pull", "last_clear"):
     if k not in state:
         if k == "need_refresh":
             state.need_refresh = True
@@ -686,11 +686,21 @@ with tab_watch:
 with tab_val:
     st.subheader("Aggregate edge for a stock group — the honest answer")
     options = list(universe)
+    pick_key = f"val_pick_{uni_mode}"
+    if state.get("val_quick"):
+        # A "Use for validation" click staged its selection: re-instantiate the
+        # multiselect with the winners pre-selected (popping the key lets the
+        # default apply again; widgets can't be modified after instantiation).
+        default = state.val_quick
+        st.session_state.pop(pick_key, None)
+        state.val_quick = None
+    else:
+        default = options
     picked = st.multiselect(
         "Stocks to validate",
         options=options,
-        default=options,
-        key=f"val_pick_{uni_mode}",
+        default=default,
+        key=pick_key,
         placeholder="Choose stocks — default is the whole universe",
         help="Default validates every stock in your universe. Narrow it down to "
             "a group (e.g. only BUY names, only your watchlist) to check that "
@@ -750,8 +760,17 @@ with tab_val:
                            "(older cached results predate it).")
             elif brk:
                 winners = [b for b in brk if b["net_pnl_after_tax"] > 0]
-                st.markdown(f"### ✅ Stocks with positive backtested profit "
-                            f"({len(winners)} of {len(brk)})")
+                win_tickers = [b["ticker"] for b in winners]
+                h1, h2 = st.columns([3, 1])
+                with h1:
+                    st.markdown(f"### ✅ Stocks with positive backtested profit "
+                                f"({len(winners)} of {len(brk)})")
+                with h2:
+                    st.write("")
+                    if winners and st.button("Use for validation", key="use_winners"):
+                        state.val_quick = win_tickers
+                        state.val_key = None
+                        st.rerun()
                 st.caption("Ranked by net P&L after costs + tax (per-stock book — each name "
                            "nets its own FY taxes).")
                 if winners:

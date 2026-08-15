@@ -12,12 +12,13 @@ jobs:
     env:
       RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
       RAILWAY_PROJECT_ID: 2066de00-5fe2-4053-a5bb-c5ae4644b38a
+      RAILWAY_ENVIRONMENT_ID: fb18214a-360e-4e4b-9c47-cdd8dd1b583d
       RAILWAY_SERVICE_ID: ae912cea-a185-4050-a089-d0e5d8fc79cf
     steps:
       - uses: actions/checkout@v4
 
       - name: Deploy to Railway
-        run: railway up --project "$RAILWAY_PROJECT_ID" --service "$RAILWAY_SERVICE_ID" --ci
+        run: railway up --project "$RAILWAY_PROJECT_ID" --environment "$RAILWAY_ENVIRONMENT_ID" --service "$RAILWAY_SERVICE_ID" --ci
 
       - name: Wait for health endpoint
         run: |
