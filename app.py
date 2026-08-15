@@ -309,7 +309,7 @@ with st.sidebar:
     st.caption("Live heatmap · Nifty 50 + watchlist · no ML")
     st.subheader("Setup")
     capital = st.number_input("Capital per trade (₹)", min_value=1_000,
-                              value=200_000, step=10_000, key="capital")
+                              value=10_000, step=1_000, key="capital")
     period = st.selectbox("History window", ["2y", "3y", "5y"], index=1, key="period")
     uni_mode = st.radio("Universe", ["Nifty 50 + watchlist", "Nifty 50 only", "Watchlist only"],
                         key="uni_mode")
