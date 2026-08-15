@@ -96,6 +96,16 @@ def validate_rows(data: dict, capital: float) -> dict:
     wins, losses = net[net > 0], net[net <= 0]
     pf = wins.sum() / -losses.sum() if losses.sum() < 0 else float("inf")
     total_tax, _ = tax.tax_on_realized([(tr.net_pnl, tr.exit_date, tr.bucket) for tr in all_trades])
+    # Per-stock backtest result, ranked by net profit after tax (high -> low).
+    # Each stock's tax is its own FY book (backtest.run), so these do not sum to
+    # the group aggregate exactly -- display as "per-stock book", not parts of the
+    # group's one tax pool.
+    breakdown = sorted(
+        (dict(ticker=r["ticker"], trades=r["trades"], win_rate_pct=r["win_rate_pct"],
+              profit_factor=r["profit_factor"], expectancy_pct=r["expectancy_pct"],
+              sharpe=r["sharpe"], net_pnl_after_tax=r["net_pnl_after_tax"])
+         for r in per_stock),
+        key=lambda r: r["net_pnl_after_tax"], reverse=True)
     return dict(
         trades=len(all_trades), win=len(wins) / len(all_trades) * 100, pf=pf,
         exp=net.mean(), avg_win=wins.mean() if len(wins) else 0,
@@ -103,4 +113,5 @@ def validate_rows(data: dict, capital: float) -> dict:
         profitable=sum(1 for r in per_stock if r["net_pnl_after_tax"] > 0),
         n_stocks=len(per_stock), charges=sum(tr.charges for tr in all_trades),
         tax=total_tax, after_tax=net.sum() - total_tax,
+        breakdown=breakdown,
     )

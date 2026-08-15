@@ -1,0 +1,35 @@
+name: Deploy to Railway
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    container: ghcr.io/railwayapp/cli:latest
+    env:
+      RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+      RAILWAY_PROJECT_ID: 2066de00-5fe2-4053-a5bb-c5ae4644b38a
+      RAILWAY_SERVICE_ID: ae912cea-a185-4050-a089-d0e5d8fc79cf
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Deploy to Railway
+        run: railway up --project "$RAILWAY_PROJECT_ID" --service "$RAILWAY_SERVICE_ID" --ci
+
+      - name: Wait for health endpoint
+        run: |
+          url="https://kratos-production-e26e.up.railway.app/_stcore/health"
+          for i in $(seq 1 24); do
+            code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 10 "$url" || true)
+            if [ "$code" = "200" ]; then
+              echo "Health check passed ($code)"
+              exit 0
+            fi
+            echo "Attempt $i: got $code, retrying in 10s..."
+            sleep 10
+          done
+          echo "Health check did not pass within 4 minutes"
+          exit 1

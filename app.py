@@ -684,49 +684,106 @@ with tab_watch:
 # ✅ Validate — the honest answer
 # =========================================================================== #
 with tab_val:
-    st.subheader("Whole-universe aggregate edge — the honest answer")
-    vk = (universe, period, fresh, capital)
-    val_key = universe_cache_key(universe, period)
-    if fresh:
-        if state.val_key != vk:
-            with st.spinner(f"Backtesting {len(universe)} stocks ({period})..."):
-                v = validate_universe(universe, period, True, capital)
-            cache_db.save_cached(validate_cache_key(val_key, capital), [v])
-            state.val = v
-            state.val_key = vk
+    st.subheader("Aggregate edge for a stock group — the honest answer")
+    options = list(universe)
+    picked = st.multiselect(
+        "Stocks to validate",
+        options=options,
+        default=options,
+        key=f"val_pick_{uni_mode}",
+        placeholder="Choose stocks — default is the whole universe",
+        help="Default validates every stock in your universe. Narrow it down to "
+            "a group (e.g. only BUY names, only your watchlist) to check that "
+            "group's edge on its own.")
+    if not picked:
+        st.info("Pick at least one stock to validate.")
     else:
-        vc = cache_db.load_cached(validate_cache_key(val_key, capital),
-                                  max_age=interval_s or 300)
-        if vc is not None and vc["rows"]:
-            state.val = vc["rows"][0]   # may be {} = completed run with no trades
-            state.val_key = vk
+        picked_t = tuple(picked)
+        vk = (picked_t, period, fresh, capital)
+        val_key = universe_cache_key(picked_t, period)
+        if fresh:
+            if state.val_key != vk:
+                with st.spinner(f"Backtesting {len(picked)} stocks ({period})..."):
+                    v = validate_universe(picked_t, period, True, capital)
+                cache_db.save_cached(validate_cache_key(val_key, capital), [v])
+                state.val = v
+                state.val_key = vk
         else:
-            _spawn_background_refresh(val_key, universe, period, capital=capital)
-            state.val = None
-            state.val_key = None
-    v = state.val
-    if v is None:
-        st.info("Aggregate validation runs in the background after the first load — it "
-                "appears here on the next refresh. Tick **Live mode** to force it now.")
-    elif not v:
-        st.info("No trades generated.")
-    else:
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Trades", v["trades"])
-        m2.metric("Win rate", f"{v['win']:.1f}%")
-        m3.metric("Profit factor", f"{v['pf']:.2f}")
-        m4.metric("Expectancy/trade", inr(v["exp"]), "pre-tax")
-        n1, n2, n3 = st.columns(3)
-        n1.metric("Profitable stocks", f"{v['profitable']}/{v['n_stocks']}")
-        n2.metric("Total net (after tax)", inr(v["after_tax"]))
-        n3.metric("Tax paid (FY netted)", inr(v["tax"]))
-        st.caption(f"Full Indian cost + tax stack applied. Charges {inr(v['charges'])} · "
-                   f"avg win {inr(v['avg_win'])} · avg loss {inr(v['avg_loss'])}")
-        if v["exp"] > 0 and v["pf"] > 1.2:
-            st.success("Positive edge after costs+tax — still validate out-of-sample.")
+            vc = cache_db.load_cached(validate_cache_key(val_key, capital),
+                                      max_age=interval_s or 300)
+            if vc is not None and vc["rows"]:
+                state.val = vc["rows"][0]   # may be {} = completed run with no trades
+                state.val_key = vk
+            else:
+                _spawn_background_refresh(val_key, picked_t, period, capital=capital)
+                state.val = None
+                state.val_key = None
+        v = state.val
+        if v is None:
+            st.info("Aggregate validation runs in the background after the first load — it "
+                    "appears here on the next refresh. Tick **Live mode** to force it now.")
+        elif not v:
+            st.info("No trades generated.")
         else:
-            st.error("**No reliable edge.** Expectancy/PF say it does NOT make money after "
-                     "costs+tax — the common, honest result. Win-rate alone is misleading.")
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Trades", v["trades"])
+            m2.metric("Win rate", f"{v['win']:.1f}%")
+            m3.metric("Profit factor", f"{v['pf']:.2f}")
+            m4.metric("Expectancy/trade", inr(v["exp"]), "pre-tax")
+            n1, n2, n3 = st.columns(3)
+            n1.metric("Profitable stocks", f"{v['profitable']}/{v['n_stocks']}")
+            n2.metric("Total net (after tax)", inr(v["after_tax"]))
+            n3.metric("Tax paid (FY netted)", inr(v["tax"]))
+            st.caption(f"Full Indian cost + tax stack applied. Charges {inr(v['charges'])} · "
+                       f"avg win {inr(v['avg_win'])} · avg loss {inr(v['avg_loss'])}")
+            if v["exp"] > 0 and v["pf"] > 1.2:
+                st.success("Positive edge after costs+tax — still validate out-of-sample.")
+            else:
+                st.error("**No reliable edge.** Expectancy/PF say it does NOT make money after "
+                         "costs+tax — the common, honest result. Win-rate alone is misleading.")
+
+            # Per-stock breakdown: the profitable group, ranked high -> low by
+            # net profit after tax (each stock is its own FY tax book).
+            brk = v.get("breakdown")
+            if brk is None:
+                st.caption("Per-stock ranking appears once this group is recomputed "
+                           "(older cached results predate it).")
+            elif brk:
+                winners = [b for b in brk if b["net_pnl_after_tax"] > 0]
+                st.markdown(f"### ✅ Stocks with positive backtested profit "
+                            f"({len(winners)} of {len(brk)})")
+                st.caption("Ranked by net P&L after costs + tax (per-stock book — each name "
+                           "nets its own FY taxes).")
+                if winners:
+                    wdf = pd.DataFrame([{
+                        "Ticker": b["ticker"],
+                        "Net after tax": inr(b["net_pnl_after_tax"]),
+                        "Trades": b["trades"],
+                        "Win %": f'{b["win_rate_pct"]:.1f}',
+                        "PF": f'{b["profit_factor"]:.2f}' if b["profit_factor"] else "∞",
+                        "Exp/trade": f'{b["expectancy_pct"]:.2f}%',
+                        "Sharpe": f'{b["sharpe"]:.2f}',
+                    } for b in winners])
+                    st.dataframe(wdf, hide_index=True,
+                                 height=min(320, 40 + 35 * len(winners)),
+                                 column_config={"Ticker": st.column_config.TextColumn(width="medium")})
+                else:
+                    st.info("No stock in this group is net-profitable after costs + tax — "
+                            "the honest, common result.")
+
+                with st.expander("Full per-stock ranking (all names, high → low)"):
+                    rdf = pd.DataFrame([{
+                        "Ticker": b["ticker"],
+                        "Net after tax": inr(b["net_pnl_after_tax"]),
+                        "Trades": b["trades"],
+                        "Win %": f'{b["win_rate_pct"]:.1f}',
+                        "PF": f'{b["profit_factor"]:.2f}' if b["profit_factor"] else "∞",
+                        "Exp/trade": f'{b["expectancy_pct"]:.2f}%',
+                        "Sharpe": f'{b["sharpe"]:.2f}',
+                    } for b in brk])
+                    st.dataframe(rdf, hide_index=True,
+                                 height=min(420, 40 + 35 * len(brk)),
+                                 column_config={"Ticker": st.column_config.TextColumn(width="medium")})
 
 
 # =========================================================================== #

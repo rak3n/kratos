@@ -1,8 +1,8 @@
 # Deploying kratos as a free web app
 
 The web UI is [`app.py`](app.py) — a [Streamlit](https://streamlit.io) front-end over the
-same engine the CLI uses. Two **free** hosting options below; Streamlit Community Cloud is
-the simplest.
+same engine the CLI uses. Three **free** hosting options below; Streamlit Community Cloud is
+the simplest, Railway the current live deployment.
 
 ## Run it locally first
 
@@ -57,11 +57,48 @@ Free tier: 2 vCPU / 16 GB, public Space.
 
 ---
 
+## Option C — Railway (current live deployment)
+
+Live at **https://kratos-production-e26e.up.railway.app**. Free tier: ~500 MB RAM, 1 GB disk,
+500 hours/month — enough for a personal app. Uses [nixpacks](https://nixpacks.dev) to build
+from [`requirements.txt`](requirements.txt); the root [`railway.json`](railway.json) sets the
+start command and healthcheck.
+
+1. **Install the CLI and log in:**
+   ```bash
+   npm i -g @railway/cli
+   railway login          # opens a one-click browser activation code
+   ```
+2. **Create the project and deploy from this folder:**
+   ```bash
+   railway init --name kratos
+   railway up             # builds with nixpacks, creates the service, deploys
+   ```
+   First build takes a few minutes (`pip install`); subsequent deploys are faster.
+3. **Set the Supabase secrets** (only if you want the watchlist/cache in Postgres — see
+   README). Values come from your local `.env`, which is gitignored; paste them into the
+   Railway dashboard (project → service → Variables) or via the CLI:
+   ```bash
+   railway variable set SUPABASE_DB_HOST=... --stdin
+   ```
+   Keys: `SUPABASE_DB_HOST`, `SUPABASE_DB_PORT`, `SUPABASE_DB_NAME`, `SUPABASE_DB_USER`,
+   `SUPABASE_DB_PASSWORD` (optionally `SUPABASE_DB_SSLMODE`).
+4. **Verify:** the healthcheck hits Streamlit's built-in `/_stcore/health` (returns 200 when
+   up), and Railway marks the service **Online**. Pushes to `main` auto-redeploy.
+
+Note: the DB cache warm-up was pushed into the `signal_cache` table before deploying, so the
+first visit renders instantly from cached rows instead of hitting Yahoo. If you redeploy
+against a fresh database, the first load refreshes in the background instead.
+
+---
+
 ## Notes / gotchas
 
 - **Data:** yfinance pulls from Yahoo, which rate-limits and occasionally fails. The app
-  caches per session (`@st.cache_data`, 1 h TTL) and skips bad symbols gracefully. The disk
-  `.cache/` is **not** deployed (gitignored), so the first cloud run downloads fresh.
+  caches per session (`@st.cache_data`, 1 h TTL) and skips bad symbols gracefully. On Railway
+  the cache lives in the Supabase `signal_cache` table (with a `.cache/` file mirror locally);
+  the disk `.cache/` is **not** deployed (gitignored), so a cold Railway DB means the first
+  run refreshes in the background.
 - **Cold starts:** free tiers sleep when idle; the first visit after a nap takes ~30 s to wake.
 - **Honesty stays loud on purpose.** The app shows the negative-edge result up front and
   labels itself "not investment advice." Keep that — it's the responsible default for anything
